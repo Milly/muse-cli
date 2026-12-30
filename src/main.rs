@@ -367,6 +367,42 @@ async fn resolve_thread(
     Ok((resolved.session_id, Some(label)))
 }
 
+/// Ask on the terminal and return the trimmed answer.
+fn prompt(message: &str) -> Result<String> {
+    use std::io::Write;
+    print!("{message}");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(answer.trim().to_string())
+}
+
+/// Pick the second factor to confirm.
+///
+/// The code is sent together with one method id, so with several methods the
+/// user has to say which one the code will come from.
+fn choose_two_factor(methods: &[http::TwoFactorMethod]) -> Result<&http::TwoFactorMethod> {
+    if let [only] = methods {
+        return Ok(only);
+    }
+    for (index, method) in methods.iter().enumerate() {
+        println!("{}. {}", index + 1, method.label);
+    }
+    two_factor_numbered(methods, &prompt("Choose the two-factor method: ")?)
+}
+
+/// Resolve the number typed against the list, which starts at 1.
+fn two_factor_numbered<'a>(
+    methods: &'a [http::TwoFactorMethod],
+    answer: &str,
+) -> Result<&'a http::TwoFactorMethod> {
+    answer
+        .parse::<usize>()
+        .ok()
+        .and_then(|number| methods.get(number.checked_sub(1)?))
+        .ok_or_else(|| anyhow!("no two-factor method numbered `{answer}`"))
+}
+
 async fn cmd_login(client: &Arc<MuseClient>, args: &Args) -> Result<()> {
     let contact = args.flag("start").or_else(|| args.flag("finish"));
     let mut http = client.http_mut().await;
@@ -402,16 +438,29 @@ async fn cmd_login(client: &Arc<MuseClient>, args: &Args) -> Result<()> {
         if code.is_empty() {
             bail!("no code entered");
         }
-        http.confirm_otp(&code).await?;
+        let step = http.confirm_otp(&code).await?;
+        let methods = http::two_factor_methods(&step)?;
+        if !methods.is_empty() {
+            let method = choose_two_factor(&methods)?;
+            let code = prompt("Enter the authenticator app code: ")?;
+            if code.is_empty() {
+                bail!("no code entered");
+            }
+            http.confirm_two_factor(&method.id, &code).await?;
+        }
         http.save_account().await?;
         let check = http.auth_check().await?;
+        let signed_in = check.get("ok").and_then(Value::as_bool).unwrap_or(false);
         println!(
             "{}",
             tools::render_public(&json!({
-                "signed_in": check.get("ok").and_then(Value::as_bool).unwrap_or(false),
+                "signed_in": signed_in,
                 "auth_check": check,
             }))
         );
+        if !signed_in {
+            bail!("the login did not complete: the session did not validate");
+        }
         return Ok(());
     };
 
@@ -2267,5 +2316,27 @@ mod approval_tests {
             small.len(),
             full.len()
         );
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+
+    #[test]
+    fn the_two_factor_method_is_picked_by_its_listed_number() {
+        let methods = ["a", "b"].map(|id| http::TwoFactorMethod {
+            id: id.to_string(),
+            label: id.to_string(),
+        });
+        let picked = two_factor_numbered(&methods, "2").expect("second method");
+        assert_eq!(picked.id, "b");
+        // The list starts at 1, so 0 must not wrap around or pick the first.
+        for answer in ["0", "3", "", "b"] {
+            assert!(
+                two_factor_numbered(&methods, answer).is_err(),
+                "accepted {answer:?}"
+            );
+        }
     }
 }

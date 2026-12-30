@@ -13,6 +13,14 @@
 //! POST /api/hatch/vm/wake             -> 200 wake acknowledgement (401 when signed out)
 //! POST /api/hatch/token               -> 200 { token, notary_token } admission credentials
 //! ```
+//!
+//! On an account with two-factor login, measured on 2026-12-30:
+//!
+//! ```text
+//! POST /api/auth/native/confirm-otp   -> { registration_state: "two_factor_required", two_factor_methods }
+//! POST /api/auth/save-account         -> 401 while the second factor is pending
+//! POST /api/auth/native/two-factor    -> takes { method_id, code }; auth/check answers ok afterwards
+//! ```
 
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::cookie::{CookieStore, Jar};
@@ -380,6 +388,22 @@ impl MuseHttp {
         Ok(value)
     }
 
+    /// Second factor of the login. `method_id` comes from the
+    /// `two_factor_methods` of the `confirm-otp` response.
+    pub async fn confirm_two_factor(&mut self, method_id: &str, code: &str) -> Result<Value> {
+        let response = self
+            .client
+            .post(format!("{MUSE_BASE}/api/auth/native/two-factor"))
+            .headers(self.flow_headers(true))
+            .json(&json!({ "method_id": method_id, "code": code }))
+            .send()
+            .await?;
+        let value = Self::expect_json(response, "muse confirm two-factor").await?;
+        self.persist_cookies();
+        require_two_factor_done(&value)?;
+        Ok(value)
+    }
+
     pub async fn save_account(&mut self) -> Result<Value> {
         let response = self
             .client
@@ -603,6 +627,54 @@ impl MuseHttp {
     }
 }
 
+/// A second factor that is confirmed by typing a code.
+#[derive(Debug)]
+pub struct TwoFactorMethod {
+    pub id: String,
+    pub label: String,
+}
+
+/// Methods to choose from when a login step asks for a second factor, empty
+/// when it does not.
+pub fn two_factor_methods(value: &Value) -> Result<Vec<TwoFactorMethod>> {
+    if registration_state(value) != Some("two_factor_required") {
+        return Ok(Vec::new());
+    }
+    let methods: Vec<TwoFactorMethod> = value
+        .get("two_factor_methods")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|method| method.get("method_type").and_then(Value::as_str) == Some("TOTP"))
+        .filter_map(|method| {
+            let field = |name: &str| method.get(name).and_then(Value::as_str);
+            Some(TwoFactorMethod {
+                id: field("method_id")?.to_string(),
+                label: field("label").unwrap_or("authenticator app").to_string(),
+            })
+        })
+        .collect();
+    if methods.is_empty() {
+        bail!("two-factor login is supported only with an authenticator app");
+    }
+    Ok(methods)
+}
+
+/// Refuse an accepted request that still leaves the second factor pending.
+///
+/// `auth_check` cannot tell: an older session in the state file may still
+/// validate, and would be reported as the new login.
+fn require_two_factor_done(value: &Value) -> Result<()> {
+    if registration_state(value) == Some("two_factor_required") {
+        bail!("the second factor is still pending; run `muse login` again");
+    }
+    Ok(())
+}
+
+fn registration_state(value: &Value) -> Option<&str> {
+    value.get("registration_state").and_then(Value::as_str)
+}
+
 fn truncate(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_string();
@@ -801,5 +873,54 @@ mod tests {
         assert_eq!(path, PathBuf::from("/tmp/two words/s.json"));
         let padded = resolve_state_path(lookup(&[("MUSE_STATE", " /tmp/x.json ")]));
         assert_eq!(padded, PathBuf::from(" /tmp/x.json "), "not trimmed");
+    }
+
+    fn two_factor_step(methods: Value) -> Value {
+        json!({
+            "registration_state": "two_factor_required",
+            "two_factor_methods": methods,
+        })
+    }
+
+    #[test]
+    fn a_login_without_a_second_factor_lists_no_methods() {
+        let methods = two_factor_methods(&json!({})).expect("no second factor");
+        assert!(methods.is_empty(), "{methods:?}");
+    }
+
+    #[test]
+    fn only_methods_confirmed_by_a_supported_code_are_listed() {
+        let step = two_factor_step(json!([
+            { "method_type": "SECURITY_KEY", "method_id": "1", "label": "Key" },
+            { "method_type": "TOTP", "method_id": "2", "label": "Phone" }
+        ]));
+        let methods = two_factor_methods(&step).expect("methods");
+        let listed: Vec<_> = methods.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(listed, ["2"]);
+    }
+
+    #[test]
+    fn a_method_without_a_label_is_still_usable() {
+        // The label is only shown to the user; the id is what the server needs.
+        let step = two_factor_step(json!([{ "method_type": "TOTP", "method_id": "2" }]));
+        let methods = two_factor_methods(&step).expect("methods");
+        assert_eq!(methods[0].id, "2");
+        assert_eq!(methods[0].label, "authenticator app");
+    }
+
+    #[test]
+    fn a_second_factor_without_a_supported_method_is_an_error() {
+        // An empty list would read as "no second factor" and skip the step.
+        let step = two_factor_step(json!([
+            { "method_type": "SECURITY_KEY", "method_id": "1", "label": "Key" }
+        ]));
+        assert!(two_factor_methods(&step).is_err());
+    }
+
+    #[test]
+    fn a_second_factor_still_pending_is_refused() {
+        assert!(require_two_factor_done(&two_factor_step(json!([]))).is_err());
+        // A completed login answers without a `registration_state`.
+        assert!(require_two_factor_done(&json!({})).is_ok());
     }
 }
