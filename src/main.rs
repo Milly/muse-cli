@@ -386,7 +386,10 @@ fn choose_two_factor(methods: &[http::TwoFactorMethod]) -> Result<&http::TwoFact
         return Ok(only);
     }
     for (index, method) in methods.iter().enumerate() {
-        println!("{}. {}", index + 1, method.label);
+        match &method.contact {
+            Some(contact) => println!("{}. {} ({contact})", index + 1, method.label),
+            None => println!("{}. {}", index + 1, method.label),
+        }
     }
     two_factor_numbered(methods, &prompt("Choose the two-factor method: ")?)
 }
@@ -442,7 +445,15 @@ async fn cmd_login(client: &Arc<MuseClient>, args: &Args) -> Result<()> {
         let methods = http::two_factor_methods(&step)?;
         if !methods.is_empty() {
             let method = choose_two_factor(&methods)?;
-            let code = prompt("Enter the authenticator app code: ")?;
+            let code = match method.kind {
+                http::TwoFactorKind::AuthenticatorApp => {
+                    prompt("Enter the authenticator app code: ")?
+                }
+                http::TwoFactorKind::Sms => {
+                    http.send_two_factor_code(&method.id).await?;
+                    prompt("Enter the code sent by SMS: ")?
+                }
+            };
             if code.is_empty() {
                 bail!("no code entered");
             }
@@ -2327,7 +2338,9 @@ mod login_tests {
     fn the_two_factor_method_is_picked_by_its_listed_number() {
         let methods = ["a", "b"].map(|id| http::TwoFactorMethod {
             id: id.to_string(),
+            kind: http::TwoFactorKind::AuthenticatorApp,
             label: id.to_string(),
+            contact: None,
         });
         let picked = two_factor_numbered(&methods, "2").expect("second method");
         assert_eq!(picked.id, "b");

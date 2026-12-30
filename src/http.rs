@@ -21,6 +21,12 @@
 //! POST /api/auth/save-account         -> 401 while the second factor is pending
 //! POST /api/auth/native/two-factor    -> takes { method_id, code }; auth/check answers ok afterwards
 //! ```
+//!
+//! An SMS code has to be requested first, measured on 2026-12-31:
+//!
+//! ```text
+//! POST /api/auth/native/two-factor-send-code -> takes { method_id }; the code arrives by SMS
+//! ```
 
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::cookie::{CookieStore, Jar};
@@ -388,6 +394,21 @@ impl MuseHttp {
         Ok(value)
     }
 
+    /// Have the code for an SMS method sent. An authenticator app needs no
+    /// request: it already shows the code.
+    pub async fn send_two_factor_code(&mut self, method_id: &str) -> Result<Value> {
+        let response = self
+            .client
+            .post(format!("{MUSE_BASE}/api/auth/native/two-factor-send-code"))
+            .headers(self.flow_headers(true))
+            .json(&json!({ "method_id": method_id }))
+            .send()
+            .await?;
+        let value = Self::expect_json(response, "muse send two-factor code").await?;
+        self.persist_cookies();
+        Ok(value)
+    }
+
     /// Second factor of the login. `method_id` comes from the
     /// `two_factor_methods` of the `confirm-otp` response.
     pub async fn confirm_two_factor(&mut self, method_id: &str, code: &str) -> Result<Value> {
@@ -627,11 +648,21 @@ impl MuseHttp {
     }
 }
 
+/// How the code of a second factor reaches the user.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TwoFactorKind {
+    AuthenticatorApp,
+    Sms,
+}
+
 /// A second factor that is confirmed by typing a code.
 #[derive(Debug)]
 pub struct TwoFactorMethod {
     pub id: String,
+    pub kind: TwoFactorKind,
     pub label: String,
+    /// Where an SMS code goes, already masked by the server.
+    pub contact: Option<String>,
 }
 
 /// Methods to choose from when a login step asks for a second factor, empty
@@ -645,17 +676,23 @@ pub fn two_factor_methods(value: &Value) -> Result<Vec<TwoFactorMethod>> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|method| method.get("method_type").and_then(Value::as_str) == Some("TOTP"))
         .filter_map(|method| {
             let field = |name: &str| method.get(name).and_then(Value::as_str);
+            let (kind, fallback) = match field("method_type")? {
+                "TOTP" => (TwoFactorKind::AuthenticatorApp, "authenticator app"),
+                "SMS" => (TwoFactorKind::Sms, "text message"),
+                _ => return None,
+            };
             Some(TwoFactorMethod {
                 id: field("method_id")?.to_string(),
-                label: field("label").unwrap_or("authenticator app").to_string(),
+                kind,
+                label: field("label").unwrap_or(fallback).to_string(),
+                contact: field("display_contact_point").map(str::to_string),
             })
         })
         .collect();
     if methods.is_empty() {
-        bail!("two-factor login is supported only with an authenticator app");
+        bail!("two-factor login is supported only with an authenticator app or SMS");
     }
     Ok(methods)
 }
@@ -892,11 +929,30 @@ mod tests {
     fn only_methods_confirmed_by_a_supported_code_are_listed() {
         let step = two_factor_step(json!([
             { "method_type": "SECURITY_KEY", "method_id": "1", "label": "Key" },
-            { "method_type": "TOTP", "method_id": "2", "label": "Phone" }
+            { "method_type": "TOTP", "method_id": "2", "label": "Phone" },
+            { "method_type": "SMS", "method_id": "3", "label": "Text" }
         ]));
         let methods = two_factor_methods(&step).expect("methods");
-        let listed: Vec<_> = methods.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(listed, ["2"]);
+        let listed: Vec<_> = methods.iter().map(|m| (m.id.as_str(), m.kind)).collect();
+        assert_eq!(
+            listed,
+            [
+                ("2", TwoFactorKind::AuthenticatorApp),
+                ("3", TwoFactorKind::Sms)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_sms_method_carries_its_masked_number() {
+        let step = two_factor_step(json!([{
+            "method_type": "SMS",
+            "method_id": "3",
+            "label": "Text",
+            "display_contact_point": "+** *** **00"
+        }]));
+        let methods = two_factor_methods(&step).expect("methods");
+        assert_eq!(methods[0].contact.as_deref(), Some("+** *** **00"));
     }
 
     #[test]
