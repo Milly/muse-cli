@@ -976,6 +976,10 @@ mod tests {
     #[test]
     fn a_second_factor_still_pending_is_refused() {
         assert!(require_two_factor_done(&two_factor_step(json!([]))).is_err());
+    }
+
+    #[test]
+    fn a_completed_second_factor_is_accepted() {
         // A completed login answers without a `registration_state`.
         assert!(require_two_factor_done(&json!({})).is_ok());
     }
