@@ -316,7 +316,7 @@ muse chat --image <path>    添付を画像として送る（インラインで�
 ```
 
 ```
-muse ping | model | status
+muse ping | model | models | status
 muse history [--thread N] [--limit N]
 muse cancel <session-id>
 muse settings read
@@ -531,12 +531,12 @@ MCP のツール呼び出しは1本の読み取りループから切り離して
 muse mcp
 ```
 
-stdio の JSON-RPC。ツールは 37 個。
+stdio の JSON-RPC。ツールは 38 個。
 
 | ツール | 内容 |
 |---|---|
 | `muse_status` / `muse_login_start` / `muse_login_verify` / `muse_logout` | 認証 |
-| `muse_ping` / `muse_model` | 疎通・モデル |
+| `muse_ping` / `muse_model` / `muse_models` | 疎通・現在のモデル・切り替え可能なモデル一覧 |
 | `muse_sessions` / `muse_history` / `muse_ask` / `muse_cancel` | 会話 |
 | `muse_threads` / `muse_thread` | サブチャットの一覧・作成・管理 |
 | `muse_fs_list` / `muse_fs_stat` / `muse_fs_read` / `muse_fs_write` / `muse_fs_upload` / `muse_fs_delete` / `muse_fs_rename` | ワークスペース |

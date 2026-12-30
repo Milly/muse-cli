@@ -1124,6 +1124,12 @@ impl MuseClient {
         self.rpc("GET", "/model", None).await
     }
 
+    /// The catalogue an account may switch to. `/model` reports the one the VM
+    /// is running now; this is the list behind the app's picker.
+    pub async fn models(&self) -> Result<Value> {
+        self.rpc("GET", "/api/models/list", None).await
+    }
+
     pub async fn sessions(&self) -> Result<Value> {
         self.rpc("GET", "/api/session/list", None).await
     }
