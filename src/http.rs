@@ -697,13 +697,13 @@ pub fn two_factor_methods(value: &Value) -> Result<Vec<TwoFactorMethod>> {
     Ok(methods)
 }
 
-/// Refuse an accepted request that still leaves the second factor pending.
+/// Refuse a login step that leaves the second factor pending.
 ///
 /// `auth_check` cannot tell: an older session in the state file may still
 /// validate, and would be reported as the new login.
-fn require_two_factor_done(value: &Value) -> Result<()> {
+pub fn require_two_factor_done(value: &Value) -> Result<()> {
     if registration_state(value) == Some("two_factor_required") {
-        bail!("the second factor is still pending; run `muse login` again");
+        bail!("the second factor is still pending; run `muse login <contact>` in a terminal");
     }
     Ok(())
 }

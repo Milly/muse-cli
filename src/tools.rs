@@ -527,6 +527,7 @@ pub async fn call(client: &Arc<MuseClient>, name: &str, args: Value) -> Result<S
             let code = required_str(&args, "otp_code")?;
             let mut http = client.http_mut().await;
             let confirmed = http.confirm_otp(&code).await?;
+            crate::http::require_two_factor_done(&confirmed)?;
             let saved = http.save_account().await.ok();
             let check = http.auth_check().await?;
             let ok = check.get("ok").and_then(Value::as_bool).unwrap_or(false);

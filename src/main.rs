@@ -411,7 +411,7 @@ async fn cmd_login(client: &Arc<MuseClient>, args: &Args) -> Result<()> {
     let mut http = client.http_mut().await;
 
     if let Some(code) = args.flag("finish") {
-        http.confirm_otp(code).await?;
+        http::require_two_factor_done(&http.confirm_otp(code).await?)?;
         let saved = http.save_account().await?;
         let check = http.auth_check().await?;
         println!(
