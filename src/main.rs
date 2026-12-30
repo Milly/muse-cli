@@ -470,7 +470,7 @@ async fn cmd_login(client: &Arc<MuseClient>, args: &Args) -> Result<()> {
             }))
         );
         if !signed_in {
-            bail!("the login did not complete: the session did not validate");
+            bail!("the session did not validate after the login; run `muse login` again");
         }
         return Ok(());
     };
